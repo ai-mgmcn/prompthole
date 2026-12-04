@@ -14,7 +14,7 @@
   "devDependencies": {
     "@anthropic-ai/sdk": "^1.14.0",
     "@google/genai": "^3.4.0",
-    "openai": "^7.57.0"
+    "openai": "^7.65.0"
   },
   "description": "PromptHole — the Pi-hole for AI. A gateway that shows and controls every request your tools send to AI.",
   "license": "MIT",
