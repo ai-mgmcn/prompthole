@@ -1,6 +1,6 @@
 // The dashboard's JSON API as a route table. Each handler returns a value (sent as JSON) or throws HttpError.
 import { scanValue as scan, validRules, validUpstreams, validClients } from '../lib/core.mjs';
-import { validToolRules, splitFlags } from '../lib/toolcalls.mjs';
+import { validToolRules, splitFlags, makeDecider } from '../lib/toolcalls.mjs';
 import fs from 'node:fs';
 import path from 'node:path';
 import { SOURCES, detectFormat } from '../lib/rulelib.mjs';
@@ -14,6 +14,8 @@ import { vetPatterns, UNSAFE_MESSAGE } from './vet.mjs';
 
 const SETTING_KEYS = ['storeMatchedText', 'inspectToolCalls'];
 const asBool = (v) => v === true || v === false;
+const MAX_EXPORT_ROWS = 5000;
+const EXPORT_PAGE_SIZE = 500;
 
 export function createApi({ store, config, pool }) {
   const loadSource = createSourceLoader(config.presets, { allowPrivateUrls: config.allowPrivateUrls });
@@ -59,6 +61,23 @@ export function createApi({ store, config, pool }) {
     const p = url.searchParams, num = (k, d) => (p.get(k) !== null && p.get(k) !== '' && Number.isFinite(Number(p.get(k))) ? Number(p.get(k)) : d);
     return store.audit.query({ from: num('from', 0), to: num('to', Infinity), page: num('page', 1), size: num('size', 50), action: p.get('action') || '', tool: p.get('tool') || '', q: p.get('q') || '', calls: p.get('calls') || '' });
   }, ({ url }) => `${store.audit.version}|${url.search}`);
+  // Export up to MAX_EXPORT_ROWS matching audit rows as NDJSON (JSONL) attachment.
+  add('GET', '/api/audit/export', async ({ res, url }) => {
+    const p = url.searchParams, num = (k, d) => (p.get(k) !== null && p.get(k) !== '' && Number.isFinite(Number(p.get(k))) ? Number(p.get(k)) : d);
+    const q = { from: num('from', 0), to: num('to', Infinity), action: p.get('action') || '', tool: p.get('tool') || '', q: p.get('q') || '', calls: p.get('calls') || '' };
+    const lines = [];
+    for (let page = 1; page <= MAX_EXPORT_ROWS / EXPORT_PAGE_SIZE; page++) {
+      const r = await store.audit.query({ ...q, page, size: EXPORT_PAGE_SIZE });
+      for (const item of r.items) lines.push(JSON.stringify(item));
+      if (page >= r.pages) break;
+    }
+    res.writeHead(200, {
+      'content-type': 'application/x-ndjson; charset=utf-8',
+      'content-disposition': 'attachment; filename="prompthole-audit.jsonl"',
+      'cache-control': 'no-store',
+    });
+    res.end(lines.join('\n') + (lines.length ? '\n' : ''));
+  });
   add('GET', '/api/audit/days', () => {
     const days = store.audit.days();
     return { days, bytes: days.reduce((n, d) => n + d.bytes, 0), retentionDays: store.audit.retentionDays };
@@ -128,6 +147,13 @@ export function createApi({ store, config, pool }) {
     const bad = validToolRules(next) || await unsafeRegex(next.filter((r) => r.match === 'regex' && r.enabled !== false).map((r) => ({ name: r.name || r.id, pattern: splitFlags(r.pattern).source, flags: splitFlags(r.pattern).flags })));
     if (bad) throw new HttpError(400, bad);
     return store.toolRules.set(next.map((r) => ({ id: r.id, name: String(r.name || r.id), tool: r.tool.trim(), match: r.match, pattern: r.pattern, action: r.action, enabled: r.enabled !== false, ...(r.note ? { note: String(r.note).slice(0, 200) } : {}) })));
+  });
+  // Test a sample command against the current command rules without executing or recording anything.
+  add('POST', '/api/toolrules/test', async ({ req }) => {
+    const { tool = '*', text = '' } = await readJson(req);
+    const decide = makeDecider(store.toolRules.value);
+    const d = decide({ id: 'test', name: String(tool || '*').trim() || '*', input: String(text) });
+    return { action: d.action, rule: d.record.rule, message: d.message };
   });
 
   // ---- command rules: bulk import (built-in library, a link, or pasted text) ----
@@ -213,8 +239,10 @@ export function createApi({ store, config, pool }) {
         const tag = `W/"${route.etag({ url })}"`; headers = { etag: tag, 'cache-control': 'no-cache' };
         if (req.headers['if-none-match'] === tag) { res.writeHead(304, headers); return res.end(); }
       }
-      json(res, 200, await route.handler({ req, url }), headers);
+      const out = await route.handler({ req, res, url });
+      if (!res.headersSent) json(res, 200, out, headers);
     } catch (e) {
+      if (res.headersSent) return res.end();
       if (e instanceof HttpError) return json(res, e.status, { error: e.message });
       json(res, 500, { error: 'internal error' });
     }

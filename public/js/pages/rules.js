@@ -14,6 +14,7 @@ async function save() {
   $('#rErr').textContent = r.ok ? '' : r.j.error;
   R = r.ok ? r.j : await api('/api/rules');
   render();
+  return r.ok;
 }
 
 const row = (r, i) => `<div class="item rl"><div class="sw ${r.enabled ? 'on' : ''}" data-i="${i}"></div><span class="cut" title="${esc(r.desc || r.id)}"><b style="font-weight:500">${esc(r.name)}</b>${r.approx ? '<span class="badge" title="Converted from Go regex: case-insensitivity applies to the whole pattern, so it may match slightly more than the original">adapted</span>' : ''}</span><span class="mut">${r.type}</span><code class="pat" title="${r.secret ? 'hidden' : esc(r.pattern)}">${r.secret ? esc(r.pattern.slice(0, 2)) + '••••••' : esc(r.pattern)}</code><select data-m="${i}">${['mask', 'block', 'log'].map((m) => `<option ${m === r.mode ? 'selected' : ''}>${m}</option>`).join('')}</select><button class="btn i" data-d="${i}">${ICON_X}</button></div>`;
@@ -59,16 +60,21 @@ export const rules = {
   init() {
     $('#rQ').oninput = (e) => { Q = e.target.value; render(); };
     $('#swKeep').onclick = async () => { const r = await put('/api/settings', { storeMatchedText: !S.storeMatchedText }); if (r.ok) { S = r.j; renderSettings(); } };
-    $('#purge').onclick = async () => { const r = await post('/api/settings/purge'); $('#purgeMsg').textContent = `Removed stored text from ${r.j.purged} match record(s).`; };
-    $('#add').onclick = () => {
+    $('#purge').onclick = async () => {
+      if (!confirm('Remove stored raw matched text from all logs? Counts and metadata will be kept.')) return;
+      const r = await post('/api/settings/purge');
+      $('#purgeMsg').textContent = r.ok ? `Removed stored text from ${r.j.purged} match record(s).` : (r.j.error || 'Could not purge stored text.');
+    };
+    $('#add').onclick = async () => {
       const name = $('#nName').value.trim(), pattern = $('#nPat').value;
       if (!name || !pattern) return;
       R.push({ id: 'u' + Date.now().toString(36), name, type: $('#nType').value, pattern, mode: $('#nMode').value, enabled: true });
-      $('#nName').value = $('#nPat').value = '';
-      save();
+      if (await save()) $('#nName').value = $('#nPat').value = '';
     };
     $('#tb').onclick = async () => {
-      const r = (await post('/api/test', { text: $('#tt').value })).j;
+      const res = await post('/api/test', { text: $('#tt').value });
+      if (!res.ok) { $('#tr').textContent = `Error: ${res.j.error || 'test failed'}`; return; }
+      const r = res.j;
       $('#tr').textContent = (r.blocked ? '⛔ would block\n' : r.hits.length ? '' : '✓ no match\n') + r.hits.map((h) => `• ${h.name} ×${h.count} (${h.mode})`).join('\n') + (r.blocked || !r.hits.length ? '' : '\n→ ' + r.output);
     };
   },

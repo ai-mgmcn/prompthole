@@ -4,7 +4,7 @@ import { api } from '../http.js';
 import { openDrawer, closeDrawer } from '../drawer.js';
 import { navigate } from '../router.js';
 import { withIcon } from '../icons.js';
-import { S, empty, createLoader, pagerHtml, countText, emptyText, storageText, rowHtml, matched, pillFor, tokenLine } from './requests-logic.js';
+import { S, empty, bounds, params, createLoader, pagerHtml, countText, emptyText, storageText, rowHtml, pillFor, tokenLine } from './requests-logic.js';
 
 let data = empty(), failed = '';
 const loader = createLoader(api);
@@ -80,8 +80,22 @@ export const requests = {
     $('#evRange').onchange = (e) => { S.range = e.target.value; $('#evCustom').classList.toggle('hide', S.range !== 'custom'); restart(); };
     $('#evFrom').onchange = (e) => { S.from = e.target.value; restart(); };
     $('#evTo').onchange = (e) => { S.to = e.target.value; restart(); };
+    $('#evExp').onclick = () => {
+      const b = bounds();
+      if (b.error) { $('#evErr').textContent = b.error; return; }
+      const q = new URLSearchParams(params(b));
+      q.delete('page'); q.delete('size');
+      const a = document.createElement('a');
+      a.href = `/api/audit/export?${q.toString()}`;
+      a.download = 'prompthole-audit.jsonl';
+      a.click();
+    };
   },
-  async load(first) {
+  async load(first, payload) {
+    if (payload?.q !== undefined) {
+      S.q = String(payload.q);
+      $('#evQ').value = S.q;
+    }
     if (first) S.page = 1;
     // polling: only the first page follows new requests; on later pages the rows stay put while you read them
     if (first || S.page === 1) await fetchPage();

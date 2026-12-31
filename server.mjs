@@ -10,7 +10,16 @@ const store = createStore(config);
 const pool = createScanPool({ size: config.scanWorkers, timeoutMs: config.scanTimeoutMs });
 const server = http.createServer(createApp({ store, config, pool }));
 server.requestTimeout = 0; // AI requests and streams can legitimately run for many minutes
-for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => { store.flush(); process.exit(0); }); // a clean exit also lets coverage flush
+let shuttingDown = false;
+for (const sig of ['SIGTERM', 'SIGINT']) process.on(sig, () => {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  store.flush();
+  store.stop?.();
+  pool.close?.();
+  server.close(() => process.exit(0));
+  setTimeout(() => process.exit(0), 2000).unref();
+});
 process.on('uncaughtException', (e) => console.error('uncaught:', e)); // one bad connection must not take the gateway down
 process.on('unhandledRejection', (e) => console.error('unhandled:', e));
 

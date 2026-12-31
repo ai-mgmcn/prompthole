@@ -1,13 +1,15 @@
-import { $, esc, fmt } from '../dom.js';
+import { $, $$, esc, fmt } from '../dom.js';
 import { api } from '../http.js';
 import { withIcon } from '../icons.js';
 import { axisLabels, barTitle, summary } from '../chart.js';
+import { navigate } from '../router.js';
 
-const bars = (el, m, f = String, logos = false) => {
+const bars = (el, m, f = String, logos = false, drill = false) => {
   const e = Object.entries(m || {}).sort((a, b) => b[1] - a[1]).slice(0, 6), mx = Math.max(1, ...e.map((x) => x[1]));
   $(el).innerHTML = e.length
-    ? e.map(([k, v]) => `<div class="bar${logos ? ' lg' : ''}"><span class="l" title="${esc(k)}">${logos ? withIcon(k) : esc(k)}</span><span class="t"><i style="width:${v / mx * 100}%"></i></span><span class="n">${f(v)}</span></div>`).join('')
+    ? e.map(([k, v]) => `<div class="bar${logos ? ' lg' : ''}${drill ? ' click' : ''}"${drill ? ` data-q="${esc(k)}" title="Filter requests by ${esc(k)}"` : ''}><span class="l" title="${esc(k)}">${logos ? withIcon(k) : esc(k)}</span><span class="t"><i style="width:${v / mx * 100}%"></i></span><span class="n">${f(v)}</span></div>`).join('')
     : '<div class="none">No data yet</div>';
+  if (drill) $$(`${el} [data-q]`).forEach((row) => { row.onclick = () => navigate('log', { q: row.dataset.q }); });
 };
 
 function chart(series) {
@@ -30,7 +32,10 @@ export const overview = {
     // headline numbers are lifetime totals; the breakdowns below cover the latest requests only
     const s = await api('/api/stats'), L = s.lifetime, a = L.actions, T = L.tokens, C = L.calls;
     const flagged = (a.blocked || 0) + (a.masked || 0) + (a.logged || 0), since = new Date(L.since).toLocaleDateString();
-    const tokenDetail = `${fmt(T.in)} in${T.cacheRead ? ` (${fmt(T.cacheRead)} cached)` : ''} · ${fmt(T.out)} out${T.reasoning ? ` · ${fmt(T.reasoning)} reasoning` : ''}`;
+    const cacheParts = [];
+    if (T.cacheRead) cacheParts.push(`${fmt(T.cacheRead)} read`);
+    if (T.cacheWrite) cacheParts.push(`${fmt(T.cacheWrite)} write`);
+    const tokenDetail = `${fmt(T.in)} in${cacheParts.length ? ` (${cacheParts.join(', ')} cache)` : ''} · ${fmt(T.out)} out${T.reasoning ? ` · ${fmt(T.reasoning)} reasoning` : ''}`;
     $('#kpis').innerHTML = kpi('Requests', fmt(L.requests), `${fmt(flagged)} flagged · since ${since}`)
       + kpi('Tokens', fmt(T.in + T.out), tokenDetail)
       + kpi('Blocked', fmt(a.blocked), 'rejected locally', 'var(--bad)')
@@ -38,7 +43,11 @@ export const overview = {
       + kpi('Commands blocked', fmt(C.blocked), `${fmt(C.total)} tool calls seen`, 'var(--bad)');
     document.querySelectorAll('.win').forEach((e) => { e.textContent = `latest ${fmt(Math.min(L.requests, s.window))}`; });
     chart(s.series);
-    bars('#rulesHit', s.rules); bars('#tools', s.tools, String, true); bars('#provs', s.providers, String, true); bars('#models', s.models, String, true);
-    bars('#tokModels', s.tokensByModel, fmt, true); bars('#tokTools', s.tokensByTool, fmt, true);
+    bars('#rulesHit', s.rules, String, false, true);
+    bars('#tools', s.tools, String, true, true);
+    bars('#provs', s.providers, String, true, true);
+    bars('#models', s.models, String, true, true);
+    bars('#tokModels', s.tokensByModel, fmt, true);
+    bars('#tokTools', s.tokensByTool, fmt, true);
   },
 };

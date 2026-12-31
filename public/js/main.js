@@ -14,16 +14,21 @@ const PAGES = [overview, requests, commands, rules, clients, setup];
 const LIVE = new Set(['over', 'log']); // refreshed on the timer; the others only when opened
 let current = overview;
 
-let busy = false, failures = 0;
+let busy = false, reqSeq = 0, failures = 0;
 const refresh = async (first, payload) => {
   if (busy && !first) return; // never stack requests when the server is slow
+  const mine = ++reqSeq;
   busy = true;
   try {
     if (first || LIVE.has(current.id)) await current.load(first, payload);
+    if (mine !== reqSeq) return;
     failures = 0; $('#stamp').classList.remove('s-bad'); $('#stamp').textContent = new Date().toLocaleTimeString();
   } catch {
+    if (mine !== reqSeq) return;
     failures++; $('#stamp').classList.add('s-bad'); $('#stamp').textContent = 'Connection lost — retrying…';
-  } finally { busy = false; }
+  } finally {
+    if (mine === reqSeq) busy = false;
+  }
 };
 
 function show(page, payload) {

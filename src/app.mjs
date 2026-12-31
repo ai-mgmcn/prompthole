@@ -8,10 +8,14 @@ export function createApp({ store, config, pool }) {
   const proxy = createProxy(store, { pool, config }), api = createApi({ store, config, pool }), serveStatic = createStatic(config.publicDir);
   return async function handle(req, res) {
     try {
+      if (!req.url || !req.url.startsWith('/')) throw new HttpError(400, 'invalid request target');
       const url = new URL(req.url, 'http://x');
       for (const up of store.upstreams.value) {
         const prefix = '/' + up.prefix;
-        if (url.pathname === prefix || url.pathname.startsWith(prefix + '/')) return await proxy(req, res, prefix, up);
+        if (url.pathname === prefix || url.pathname.startsWith(prefix + '/')) {
+          const upPath = (url.pathname.slice(prefix.length) || '/') + url.search;
+          return await proxy(req, res, prefix, up, upPath);
+        }
       }
       if (url.pathname.startsWith('/api/')) return await api(req, res, url);
       if (serveStatic(req, res, url.pathname)) return;

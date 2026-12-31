@@ -18,9 +18,11 @@ async function save() {
 
 // opened when the user clicked "Block…" on a command in a request: c = { name, text }
 function openForm(c) {
+  const scopeOptions = `<option value="${esc(c.name)}" selected>${esc(c.name)}</option><option value="*">any tool (*)</option>`;
   $('#bf').innerHTML = `<div class="blockform"><b style="font-weight:500">Block this command</b>
     <div class="code-line mono" style="margin:8px 0;color:var(--mut);word-break:break-all">${esc(c.name)} · ${esc(c.text.length > 300 ? c.text.slice(0, 300) + '…' : c.text)}</div>
-    <div class="form" style="grid-template-columns:150px 1fr auto auto">
+    <div class="form" style="grid-template-columns:130px 150px 1fr auto auto">
+    <select id="bfScope" title="Which tool this rule applies to">${scopeOptions}</select>
     <select id="bfMatch">${Object.entries(MATCH_LABEL).map(([k, v]) => `<option value="${k}">${v}</option>`).join('')}</select>
     <input id="bfPat" class="mono"><button class="btn p" id="bfGo">Block this</button><button class="btn" id="bfNo">Cancel</button></div>
     <div class="sub" style="margin-top:6px">Next time the model asks <b>${esc(c.name)}</b> to do this, PromptHole swaps it for a text note and the tool never runs it. “Starts with” is usually the right choice; “exact” only blocks this one command.</div></div>`;
@@ -31,7 +33,7 @@ function openForm(c) {
   $('#bfGo').onclick = async () => {
     const pattern = $('#bfPat').value.trim();
     if (!pattern) return;
-    rules.push({ id: 'tr-' + Date.now().toString(36), name: `Block: ${pattern.slice(0, 40)}`, tool: '*', match: $('#bfMatch').value, pattern, action: 'block', enabled: true });
+    rules.push({ id: 'tr-' + Date.now().toString(36), name: `Block: ${pattern.slice(0, 40)}`, tool: $('#bfScope').value || '*', match: $('#bfMatch').value, pattern, action: 'block', enabled: true });
     if (await save()) {
       $('#bf').innerHTML = '<div class="blockform"><span class="s-ok">✓ Rule created.</span> The next time the model asks for this, it is blocked. <button class="btn" id="bfBack" style="margin-left:8px">Back to requests</button></div>';
       $('#bfBack').onclick = () => navigate('log');
@@ -100,12 +102,21 @@ export const commands = {
     $('#tiSrc').onchange = tiSourceChange;
     $('#tiPrev').onclick = tiPreview;
     $('#tiFile').onchange = async (e) => { const f = e.target.files[0]; if (f) $('#tiText').value = await f.text(); };
-    $('#trAdd').onclick = () => {
+    $('#trAdd').onclick = async () => {
       const pattern = $('#trPat').value.trim(), match = $('#trMatch').value;
       if (!pattern) return;
       rules.push({ id: 'tr-' + Date.now().toString(36), name: $('#trName').value.trim() || pattern.slice(0, 40), tool: $('#trTool').value.trim() || '*', match, pattern, action: $('#trAction').value, enabled: true });
-      $('#trName').value = $('#trPat').value = '';
-      save();
+      if (await save()) $('#trName').value = $('#trPat').value = '';
+    };
+    $('#tcRun').onclick = async () => {
+      const r = await post('/api/toolrules/test', { tool: $('#tcTool').value.trim() || '*', text: $('#tcTxt').value });
+      if (!r.ok) { $('#tcOut').textContent = `Error: ${r.j.error || 'test failed'}`; return; }
+      const d = r.j;
+      $('#tcOut').textContent = d.action === 'block'
+        ? `${d.message}\n(matched rule: ${d.rule})`
+        : d.action === 'flag'
+          ? `⚑ would flag (rule: ${d.rule})`
+          : '✓ would allow';
     };
   },
   load,

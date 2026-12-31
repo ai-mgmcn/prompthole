@@ -18,7 +18,13 @@ export class JsonDoc {
     if (defaults) this.value = { ...defaults, ...this.value };
     if (!exists) this.save();
   }
-  save() { this.version++; fs.writeFileSync(this.file, JSON.stringify(this.value, null, 2), { mode: 0o600 }); fs.chmodSync(this.file, 0o600); }
+  save() {
+    this.version++;
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.value, null, 2), { mode: 0o600 });
+    fs.chmodSync(tmp, 0o600);
+    fs.renameSync(tmp, this.file);
+  }
   set(v) { this.value = v; this.save(); return v; }
 }
 

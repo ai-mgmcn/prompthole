@@ -3,21 +3,36 @@
 //   forward() send it to the real provider
 //   relay()   look at what comes BACK      -> record tokens, audit and optionally replace tool calls
 import crypto from 'node:crypto';
+import zlib from 'node:zlib';
 import { Transform } from 'node:stream';
 import { StringDecoder } from 'node:string_decoder';
 import { scanValue as scan, extractUsage, Capture, identify, blockedBody, errorBody, safeHeaders } from '../lib/core.mjs';
 import { makeDecider, rewriteAnthropicJson, rewriteOpenAIJson, createAnthropicSseFilter, createOpenAISseFilter } from '../lib/toolcalls.mjs';
-import { readBody, json } from './http.mjs';
+import { HttpError, badOrigin, readBody, json } from './http.mjs';
 import { inspectKind } from './inspect.mjs';
 import { ScanError } from './scan-pool.mjs';
 import { forward } from './upstream.mjs';
 
 // hop-by-hop headers describe the client's connection to us, not the one we open to the provider
 const NOT_FORWARDED = new Set(['host', 'connection', 'content-length', 'accept-encoding', 'transfer-encoding', 'keep-alive', 'proxy-connection', 'te', 'upgrade', 'expect']);
-const NOT_RELAYED = new Set(['content-encoding', 'content-length', 'transfer-encoding', 'connection', 'keep-alive']);
+const NOT_RELAYED = new Set(['content-length', 'transfer-encoding', 'connection', 'keep-alive']);
 const MAX_JSON_REWRITE = 8_000_000;
 const MAX_CALLS_PER_EVENT = 50;
 const MAX_COMMAND_SCAN = 64 * 1024; // longest command text that is masked / matched; the audit log keeps 400 characters anyway
+
+function decompressRequest(raw, encoding, maxBytes) {
+  const enc = String(encoding || '').trim().toLowerCase();
+  if (!raw.length || !enc || enc === 'identity') return { body: raw, decompressed: false };
+  const opts = { maxOutputLength: maxBytes };
+  try {
+    if (enc === 'gzip' || enc === 'x-gzip') return { body: zlib.gunzipSync(raw, opts), decompressed: true };
+    if (enc === 'deflate') return { body: zlib.inflateSync(raw, opts), decompressed: true };
+    if (enc === 'br') return { body: zlib.brotliDecompressSync(raw, opts), decompressed: true };
+  } catch (e) {
+    if (e?.code === 'ERR_BUFFER_TOO_LARGE') throw new HttpError(413, 'decompressed request body too large');
+  }
+  return { body: raw, decompressed: false };
+}
 
 export function createProxy(store, { pool, config }) {
   // Command text is stored and matched only after every content rule has been applied in mask mode, so secrets never land in the audit log.
@@ -57,7 +72,8 @@ export function createProxy(store, { pool, config }) {
     src.on('data', (c) => cap.push(c)); // observe only: token usage is read from what the provider really sent
     res.on('close', () => { if (!src.destroyed) src.destroy(); abort.abort(); }); // client went away: stop reading from the provider
 
-    const kind = store.settings.value.inspectToolCalls && src.statusCode === 200 ? inspectKind(up.format, upPath, ct) : null;
+    const encoded = !!src.headers['content-encoding'];
+    const kind = store.settings.value.inspectToolCalls && src.statusCode === 200 && !encoded ? inspectKind(up.format, upPath, ct) : null;
     const decide = kind ? makeDecider(store.toolRules.value, maskForStore) : null;
     let filter = null, jsonResult = null;
 
@@ -77,40 +93,56 @@ export function createProxy(store, { pool, config }) {
       const dec = new StringDecoder('utf8');
       src.pipe(new Transform({
         transform(chunk, _e, cb) { try { cb(null, filter.write(dec.write(chunk))); } catch { cb(null, chunk); } }, // fail open
-        flush(cb) { try { cb(null, filter.flush() + dec.end()); } catch { cb(); } },
+        flush(cb) { try { const tail = dec.end(); cb(null, (tail ? filter.write(tail) : '') + filter.flush()); } catch { cb(); } },
       }).on('error', fail)).pipe(res);
     } else if (kind?.endsWith('-json')) {
-      collect(src).catch(() => null).then((buf) => {
-        if (!buf) return fail();
-        let out = buf;
-        if (buf.length <= MAX_JSON_REWRITE) {
-          try {
-            const rewrite = kind === 'anthropic-json' ? rewriteAnthropicJson : rewriteOpenAIJson;
-            jsonResult = rewrite(JSON.parse(buf.toString('utf8')), decide);
-            if (jsonResult.blocked) out = Buffer.from(JSON.stringify(jsonResult.obj));
-          } catch { /* not the shape we expected: pass through */ }
+      const chunks = []; let total = 0, passthrough = false;
+      src.on('data', (c) => {
+        if (passthrough) { res.write(c); return; }
+        total += c.length;
+        if (total > MAX_JSON_REWRITE) { // too large to inspect safely: flush buffered chunks and stream the rest directly
+          passthrough = true;
+          for (const prev of chunks) res.write(prev);
+          chunks.length = 0;
+          res.write(c);
+          return;
         }
+        chunks.push(c);
+      });
+      src.on('end', () => {
+        if (passthrough) return res.end();
+        const buf = Buffer.concat(chunks);
+        let out = buf;
+        try {
+          const rewrite = kind === 'anthropic-json' ? rewriteAnthropicJson : rewriteOpenAIJson;
+          jsonResult = rewrite(JSON.parse(buf.toString('utf8')), decide);
+          if (jsonResult.blocked) out = Buffer.from(JSON.stringify(jsonResult.obj));
+        } catch { /* not the shape we expected: pass through */ }
         res.end(out);
       });
     } else src.pipe(res);
   }
 
-  return async function proxy(req, res, prefix, up) {
+  return async function proxy(req, res, prefix, up, normPath) {
+    if (badOrigin(req)) throw new HttpError(403, 'bad origin');
     const t0 = Date.now();
-    const upPath = req.url.slice(prefix.length) || '/';
+    const upPath = normPath || req.url.slice(prefix.length) || '/';
+    const target = up.url + upPath;
+    if (new URL(target).origin !== new URL(up.url).origin) throw new HttpError(400, 'invalid upstream path');
     const raw = await readBody(req, config.maxBodyBytes);
+    const { body: plain, decompressed } = decompressRequest(raw, req.headers['content-encoding'], config.maxBodyBytes);
     const ev = {
       id: crypto.randomUUID(), ts: t0, tool: identify(req.headers, store.clients.value), provider: up.id, headers: safeHeaders(req.headers),
-      path: upPath.split('?')[0], model: null, action: 'allowed', hits: [], bytes: raw.length, status: 0, ms: 0,
+      path: upPath.split('?')[0], model: null, action: 'allowed', hits: [], bytes: plain.length, status: 0, ms: 0,
     };
 
-    const screened = await screen(raw, req, up, ev);
+    const screened = await screen(plain, req, up, ev);
     if (screened.reject) { ev.status = screened.status; ev.ms = Date.now() - t0; store.events.record(ev); return json(res, screened.status, screened.reject); }
 
-    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !NOT_FORWARDED.has(k)));
+    const headers = Object.fromEntries(Object.entries(req.headers).filter(([k]) => !NOT_FORWARDED.has(k) && !(decompressed && k === 'content-encoding')));
     const abort = new AbortController();
     try {
-      const upstream = await forward(up.url + upPath, { method: req.method, headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : screened.body, signal: abort.signal, idleMs: config.upstreamIdleMs });
+      const upstream = await forward(target, { method: req.method, headers, body: ['GET', 'HEAD'].includes(req.method) ? undefined : screened.body, signal: abort.signal, idleMs: config.upstreamIdleMs });
       ev.status = upstream.statusCode;
       const out = {};
       for (const [k, v] of Object.entries(upstream.headers)) if (!NOT_RELAYED.has(k)) out[k] = v;
@@ -123,5 +155,3 @@ export function createProxy(store, { pool, config }) {
     }
   };
 }
-
-async function collect(stream) { const parts = []; for await (const c of stream) parts.push(c); return Buffer.concat(parts); }

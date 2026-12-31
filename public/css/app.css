@@ -3,7 +3,7 @@
   --acc:#6366f1;--acc2:#818cf8;--ok:#34d399;--bad:#f87171;--mask:#a78bfa;--warn:#fbbf24;
   --h:32px;--r:8px;--rc:12px;--mono:ui-monospace,"SF Mono",Menlo,monospace;
 }
-@media(prefers-color-scheme:light){:root{--bg:#f6f6f8;--panel:#fff;--panel2:#f3f3f6;--line:#e7e7ec;--line2:#d6d6de;--text:#18181b;--mut:#6b6b78;--faint:#9a9aa6;--acc:#4f46e5;--acc2:#4f46e5}}
+@media(prefers-color-scheme:light){:root{--bg:#f6f6f8;--panel:#fff;--panel2:#f3f3f6;--line:#e7e7ec;--line2:#d6d6de;--text:#18181b;--mut:#6b6b78;--faint:#9a9aa6;--acc:#4f46e5;--acc2:#4f46e5;--ok:#059669;--bad:#dc2626;--mask:#7c3aed;--warn:#d97706}}
 *{box-sizing:border-box}
 html,body{height:100%}
 body{margin:0;background:var(--bg);color:var(--text);font:13px/1.45 -apple-system,BlinkMacSystemFont,"SF Pro Text",Inter,system-ui,sans-serif;-webkit-font-smoothing:antialiased}
@@ -48,6 +48,8 @@ h2{font-size:16px;font-weight:600;margin:0;letter-spacing:-.01em}
 .kpi .d{font-size:12px;color:var(--faint);margin-top:2px}
 .bar{display:grid;grid-template-columns:110px 1fr 36px;align-items:center;gap:10px;height:26px}
 .bar.lg{grid-template-columns:150px 1fr 40px}
+.bar.click{cursor:pointer;border-radius:6px;margin:0 -6px;padding:0 6px}
+.bar.click:hover{background:var(--panel2)}
 .ic{display:inline-flex;align-items:center;gap:7px;max-width:100%;vertical-align:middle}
 .ic>span:last-child{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .ico{width:16px;height:16px;flex:none;border-radius:4px;background:#fff;padding:1px;box-sizing:border-box;object-fit:contain;display:block}
@@ -73,6 +75,7 @@ input,select{height:var(--h);padding:0 10px;background:var(--panel2);border:1px 
 select{appearance:none;-webkit-appearance:none;padding-right:32px;cursor:pointer;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 12 12' fill='none' stroke='%238b8b99' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 4.5 6 7.5 9 4.5'/%3E%3C/svg%3E");background-repeat:no-repeat;background-position:right 11px center;background-size:12px}
 select:hover{border-color:var(--faint)}
 input:focus,select:focus{border-color:var(--acc)}
+button:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,.bar.click:focus-visible{outline:2px solid var(--acc);outline-offset:1px}
 input::placeholder{color:var(--faint)}
 input.mono,.mono{font-family:var(--mono);font-size:12px}
 .btn{height:var(--h);padding:0 12px;border-radius:var(--r);border:1px solid var(--line2);background:var(--panel2);font-weight:500;cursor:pointer;white-space:nowrap}
